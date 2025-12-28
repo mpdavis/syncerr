@@ -1,0 +1,35 @@
+# Syncerr Configuration Example
+# Copy this file to syncerr.toml and customize for your environment
+
+[syncerr]
+# Web server configuration
+host = "0.0.0.0"  # Listen on all interfaces
+port = 5000
+log_level = "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+log_file = "syncerr.log"
+
+[rsync]
+# Rsync command to execute when webhook is triggered
+# Can be a string (will be split) or array of arguments
+command = "rsync -avz --progress /path/to/source/ user@host:/path/to/destination/"
+
+# Alternative array format:
+# command = [
+#     "rsync",
+#     "-avz",
+#     "--progress",
+#     "/path/to/source/",
+#     "user@host:/path/to/destination/"
+# ]
+
+# Maximum time in seconds for rsync to complete (optional)
+timeout = 3600
+
+[security]
+# API key authentication (optional)
+require_auth = false
+authorized_keys = []
+
+# Example with authentication enabled:
+# require_auth = true
+# authorized_keys = ["your-secret-key-here", "another-key"]
