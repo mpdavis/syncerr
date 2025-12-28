@@ -1,72 +1,71 @@
-# Rsync Webhook Service
+# Syncerr
 
-A lightweight webhook service that triggers rsync commands. Built with Flask and includes request queuing to prevent concurrent rsync executions.
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**Webhook-triggered rsync automation for the \*arr stack**
+
+Syncerr is a lightweight webhook service that triggers rsync operations on demand. Perfect for automating file transfers when media is downloaded by Sonarr, Radarr, or other \*arr applications.
 
 ## Features
 
-- Simple HTTP webhook endpoint for triggering rsync
-- Request queuing (prevents multiple simultaneous rsync operations)
-- Status endpoint for monitoring
-- Logging to file and console
+- 🎯 **Webhook endpoint** for triggering rsync operations
+- 📊 **Real-time progress tracking** during rsync execution
+- 🔄 **Request queuing** to prevent concurrent operations
+- 📈 **Status monitoring** endpoints for queue and current task
+- ⚙️ **TOML configuration** for easy deployment with Ansible
+- 🔧 **Systemd integration** for production deployments
+- 🐍 **Python 3.11+** with native TOML support
 
-## Configuration
+## Quick Start
 
-Edit `config.py` to customize:
-
-- **RSYNC_COMMAND**: The rsync command to execute (modify source/destination paths)
-- **HOST/PORT**: Web server binding (default: 0.0.0.0:8080)
-- **LOG_FILE/LOG_LEVEL**: Logging configuration
-
-Example rsync command:
-```python
-RSYNC_COMMAND = [
-    'rsync',
-    '-avz',
-    '--delete',
-    '/source/path/',
-    'user@remote:/destination/path/'
-]
-```
-
-## Installation and Setup
-
-### Quick Start (Development)
-
-Install dependencies:
 ```bash
+# Clone the repository
+git clone https://github.com/YOUR_USERNAME/syncerr.git
+cd syncerr
+
+# Create virtual environment
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
-```
 
-Run the service:
-```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# Configure syncerr
+cp syncerr.toml.example syncerr.toml
+# Edit syncerr.toml with your rsync command and preferences
+
+# Run the service
 python webhook.py
 ```
 
-### Production Installation (systemd service)
+The service will start on `http://localhost:5000` by default.
 
-For production use, install as a systemd service for automatic startup and restarts:
+## Configuration
 
-```bash
-# See INSTALL.md for detailed instructions
-sudo cp rsync-webhook.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable rsync-webhook
-sudo systemctl start rsync-webhook
+Syncerr uses TOML for configuration. Copy `syncerr.toml.example` to `syncerr.toml` and customize:
+
+```toml
+[syncerr]
+host = "0.0.0.0"
+port = 5000
+log_level = "INFO"
+
+[rsync]
+command = "rsync -avz --progress /source/ user@host:/destination/"
+timeout = 3600
+
+[security]
+require_auth = false
+authorized_keys = []
 ```
 
-**See [INSTALL.md](INSTALL.md) for complete installation and service management instructions.**
+See `syncerr.toml.example` for full documentation.
 
 ## API Endpoints
 
-### POST /webhook
-Triggers an rsync operation. Queues the request if rsync is already running.
-
-**Request:**
-```bash
-curl -X POST http://localhost:8080/webhook
-```
+### POST /syncerr/webhook
+Trigger a new rsync operation.
 
 **Response:**
 ```json
@@ -75,20 +74,15 @@ curl -X POST http://localhost:8080/webhook
   "message": "Rsync task queued",
   "task": {
     "task_id": 1,
-    "timestamp": "2025-12-10T12:00:00",
-    "status": "queued"
+    "status": "queued",
+    "timestamp": "2025-12-27T10:30:00"
   },
   "queue_size": 1
 }
 ```
 
-### GET /status
-Get current service status and queue information.
-
-**Request:**
-```bash
-curl http://localhost:8080/status
-```
+### GET /syncerr/status
+Get current service status.
 
 **Response:**
 ```json
@@ -96,20 +90,19 @@ curl http://localhost:8080/status
   "current_task": {
     "task_id": 1,
     "status": "running",
-    "timestamp": "2025-12-10T12:00:00"
+    "progress": {
+      "percentage": 45,
+      "transferred": "1,234,567",
+      "rate": "2.5MB/s"
+    }
   },
   "queue_size": 0,
-  "total_tasks_processed": 5
+  "total_tasks_processed": 42
 }
 ```
 
-### GET /health
+### GET /syncerr/health
 Health check endpoint.
-
-**Request:**
-```bash
-curl http://localhost:8080/health
-```
 
 **Response:**
 ```json
@@ -118,62 +111,47 @@ curl http://localhost:8080/health
 }
 ```
 
-## Integration Examples
+## Installation
 
-### Trigger from another service
+For detailed installation instructions including systemd service setup, see [INSTALL.md](INSTALL.md).
+
+## Integration with \*arr Applications
+
+Configure your \*arr application to call the webhook when downloads complete:
+
+**Example for qBittorrent:**
 ```bash
-# Simple POST request
-curl -X POST http://your-server:8080/webhook
-
-# From a cron job
-*/30 * * * * curl -X POST http://localhost:8080/webhook
-
-# From a script
-#!/bin/bash
-response=$(curl -s -X POST http://localhost:8080/webhook)
-echo "Rsync triggered: $response"
+# Add to qBittorrent: Tools > Options > Downloads > Run external program
+curl -X POST http://localhost:5000/syncerr/webhook
 ```
 
-### Using with other automation tools
-```yaml
-# GitHub Actions example
-- name: Trigger rsync webhook
-  run: |
-    curl -X POST http://your-server:8080/webhook
+**Example for Sonarr/Radarr:**
+Set up a custom script connection that calls:
+```bash
+curl -X POST http://syncerr.yourdomain.com/syncerr/webhook
 ```
 
-## Logging
+## Future Improvements
 
-Logs are written to:
-- Console (stdout/stderr)
-- `rsync_webhook.log` file
+The following enhancements are planned for future releases:
 
-Logs include:
-- Webhook requests received
-- Task queue status
-- Rsync command execution details
-- Success/failure results
+- **Enhanced health checks** - Detailed health metrics endpoint
+- **Prometheus metrics** - Export metrics for monitoring
+- **Docker support** - Official Docker image and docker-compose setup
+- **Multiple rsync profiles** - Configure and trigger different rsync commands
+- **Retry logic** - Automatic retry with exponential backoff for failed transfers
+- **Web UI** - Browser-based monitoring and configuration interface
 
-## Production Considerations
+## Requirements
 
-Since this webhook has no authentication, consider:
+- Python 3.11 or higher (for native TOML support)
+- rsync installed and accessible in PATH
+- Network connectivity between source and destination
 
-1. **Network isolation**: Run in a trusted network or VPN
-2. **Firewall rules**: Restrict access to known IPs
-3. **Reverse proxy**: Use nginx/Caddy with SSL (recommended)
+## License
 
-## Troubleshooting
+MIT License - see [LICENSE](LICENSE) for details.
 
-**Rsync fails with permission errors:**
-- Ensure the process has access to source/destination paths
-- Check file permissions and ownership
+## Contributing
 
-**SSH key not working:**
-- Check SSH key permissions (should be 600 for private keys)
-- Test SSH connection manually first
-- Ensure SSH keys are in the correct location (~/.ssh/)
-
-**Webhook not responding:**
-- Check if the service is running: `ps aux | grep webhook`
-- Verify the port is accessible: `curl http://localhost:8080/health`
-- Check logs: `tail -f rsync_webhook.log`
+This is a personal utility project, but suggestions and bug reports are welcome via GitHub issues.
