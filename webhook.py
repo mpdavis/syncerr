@@ -235,7 +235,7 @@ app.register_blueprint(api)
 
 
 if __name__ == '__main__':
-    logger.info(f"Starting rsync webhook service on {HOST}:{PORT}")
+    logger.info(f"Starting syncerr service on {HOST}:{PORT}")
     logger.info(f"Rsync command: {' '.join(RSYNC_COMMAND)}")
 
     try:
