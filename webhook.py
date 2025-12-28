@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Rsync Webhook Service
+Syncerr - Webhook-triggered rsync automation
 
-A simple webhook server that triggers rsync commands.
+A webhook server that triggers rsync commands for the *arr stack.
 Includes request queuing to prevent concurrent rsync executions.
 """
 
