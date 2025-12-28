@@ -20,7 +20,7 @@ from config import RSYNC_COMMAND, HOST, PORT, LOG_FILE, LOG_LEVEL
 app = Flask(__name__)
 
 # Create a blueprint with the URL prefix for reverse proxy routing
-api = Blueprint('api', __name__, url_prefix='/sync')
+api = Blueprint('syncerr', __name__, url_prefix='/syncerr')
 
 # Set up logging
 logging.basicConfig(
