@@ -9,10 +9,12 @@ Includes request queuing to prevent concurrent rsync executions.
 import logging
 import subprocess
 import threading
+import time
 from datetime import datetime
 from queue import Queue
 
 from flask import Flask, request, jsonify, Blueprint
+from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 
 from config import RSYNC_COMMAND, HOST, PORT, LOG_FILE, LOG_LEVEL
 from notifications import parse_rsync_stats, send_transfer_start, send_transfer_complete
@@ -22,6 +24,26 @@ app = Flask(__name__)
 
 # Create a blueprint with the URL prefix for reverse proxy routing
 api = Blueprint('syncerr', __name__, url_prefix='/syncerr')
+
+# Prometheus metrics
+SYNCS_TOTAL = Counter(
+    'syncerr_syncs_total',
+    'Total number of sync operations',
+    ['status']
+)
+SYNC_DURATION = Histogram(
+    'syncerr_sync_duration_seconds',
+    'Duration of sync operations in seconds',
+    buckets=[30, 60, 120, 300, 600, 1800, 3600, 7200]
+)
+SYNC_BYTES = Counter(
+    'syncerr_sync_bytes_transferred_total',
+    'Total bytes transferred across all syncs'
+)
+SYNC_IN_PROGRESS = Gauge(
+    'syncerr_sync_in_progress',
+    'Whether a sync is currently in progress (1=yes, 0=no)'
+)
 
 # Set up logging
 logging.basicConfig(
@@ -97,9 +119,11 @@ def execute_rsync(task):
     with task_lock:
         current_task = task
         task.status = 'running'
+        SYNC_IN_PROGRESS.set(1)
+        start_time = time.time()
 
-    # Add progress flag to rsync command
-    command = RSYNC_COMMAND + ['--info=progress2']
+    # Add progress and stats flags to rsync command
+    command = RSYNC_COMMAND + ['--info=progress2', '--stats']
 
     logger.info(f"Starting rsync task {task.task_id}")
     logger.info(f"Command: {' '.join(command)}")
@@ -144,6 +168,15 @@ def execute_rsync(task):
                 'returncode': returncode
             }
             logger.info(f"Task {task.task_id} completed successfully")
+            duration = time.time() - start_time
+            SYNCS_TOTAL.labels(status='success').inc()
+            SYNC_DURATION.observe(duration)
+            # Parse transferred bytes from progress (remove commas)
+            try:
+                bytes_transferred = int(task.progress['transferred'].replace(',', ''))
+                SYNC_BYTES.inc(bytes_transferred)
+            except (ValueError, AttributeError):
+                pass  # Skip if bytes can't be parsed
 
             # Parse stats and send completion notification
             stats = parse_rsync_stats(output)
@@ -160,17 +193,22 @@ def execute_rsync(task):
             'returncode': e.returncode
         }
         logger.error(f"Task {task.task_id} failed: {e}")
+        SYNCS_TOTAL.labels(status='failed').inc()
+        SYNC_DURATION.observe(time.time() - start_time)
         send_transfer_complete(task.task_id, success=False, error_message=str(e))
 
     except Exception as e:
         task.status = 'failed'
         task.error = {'message': str(e)}
         logger.error(f"Task {task.task_id} encountered an error: {e}")
+        SYNCS_TOTAL.labels(status='failed').inc()
+        SYNC_DURATION.observe(time.time() - start_time)
         send_transfer_complete(task.task_id, success=False, error_message=str(e))
 
     finally:
         with task_lock:
             current_task = None
+            SYNC_IN_PROGRESS.set(0)
 
 
 def worker():
@@ -239,6 +277,12 @@ def status():
 def health():
     """Health check endpoint."""
     return jsonify({'status': 'healthy'}), 200
+
+
+@api.route('/metrics', methods=['GET'])
+def metrics():
+    """Prometheus metrics endpoint."""
+    return generate_latest(), 200, {'Content-Type': CONTENT_TYPE_LATEST}
 
 
 # Register the blueprint
