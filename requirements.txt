@@ -1,1 +1,2 @@
 Flask>=2.0.0
+discord-webhook>=1.4.0

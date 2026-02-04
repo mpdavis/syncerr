@@ -15,6 +15,7 @@ from queue import Queue
 from flask import Flask, request, jsonify, Blueprint
 
 from config import RSYNC_COMMAND, HOST, PORT, LOG_FILE, LOG_LEVEL
+from notifications import parse_rsync_stats, send_transfer_start, send_transfer_complete
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -103,6 +104,9 @@ def execute_rsync(task):
     logger.info(f"Starting rsync task {task.task_id}")
     logger.info(f"Command: {' '.join(command)}")
 
+    # Send transfer start notification
+    send_transfer_start(task.task_id)
+
     stdout_lines = []
     stderr_lines = []
 
@@ -133,12 +137,17 @@ def execute_rsync(task):
         if returncode == 0:
             task.status = 'completed'
             task.progress['percentage'] = 100
+            output = ''.join(stdout_lines)
             task.result = {
-                'stdout': ''.join(stdout_lines),
+                'stdout': output,
                 'stderr': '',
                 'returncode': returncode
             }
             logger.info(f"Task {task.task_id} completed successfully")
+
+            # Parse stats and send completion notification
+            stats = parse_rsync_stats(output)
+            send_transfer_complete(task.task_id, success=True, stats=stats)
         else:
             raise subprocess.CalledProcessError(returncode, command, ''.join(stdout_lines))
 
@@ -151,11 +160,13 @@ def execute_rsync(task):
             'returncode': e.returncode
         }
         logger.error(f"Task {task.task_id} failed: {e}")
+        send_transfer_complete(task.task_id, success=False, error_message=str(e))
 
     except Exception as e:
         task.status = 'failed'
         task.error = {'message': str(e)}
         logger.error(f"Task {task.task_id} encountered an error: {e}")
+        send_transfer_complete(task.task_id, success=False, error_message=str(e))
 
     finally:
         with task_lock:
