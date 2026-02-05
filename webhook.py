@@ -7,6 +7,7 @@ Includes request queuing to prevent concurrent rsync executions.
 """
 
 import logging
+import re
 import subprocess
 import threading
 import time
@@ -181,6 +182,41 @@ def execute_rsync(task):
             # Parse rsync stats and send Discord notification
             stats = parse_rsync_stats(rsync_output)
             send_transfer_complete(stats, success=True)
+
+        elif returncode == 23:
+            # Exit code 23: partial transfer — some files could not be transferred
+            # (e.g. vanished during sync, permission denied). Files that did
+            # transfer are fine; this is common with live download directories.
+            task.status = 'completed'
+            task.progress['percentage'] = 100
+            rsync_output = ''.join(stdout_lines)
+            task.result = {
+                'stdout': rsync_output,
+                'stderr': '',
+                'returncode': returncode
+            }
+            duration = time.time() - start_time
+            SYNCS_TOTAL.labels(status='partial').inc()
+            SYNC_DURATION.observe(duration)
+            try:
+                bytes_transferred = int(task.progress['transferred'].replace(',', ''))
+                SYNC_BYTES.inc(bytes_transferred)
+            except (ValueError, AttributeError):
+                pass
+
+            # Log the specific rsync error lines for diagnostics
+            error_lines = [
+                line.strip() for line in stdout_lines
+                if re.search(r'(vanished|permission denied|error|failed|skipping)', line, re.IGNORECASE)
+                and not re.search(r'(rsync error:|IO error)', line, re.IGNORECASE)
+            ]
+            logger.warning(f"Task {task.task_id} partial transfer (exit code 23)")
+            for line in error_lines:
+                logger.warning(f"Task {task.task_id} rsync: {line}")
+
+            stats = parse_rsync_stats(rsync_output)
+            send_transfer_complete(stats, success=True, partial=True)
+
         else:
             raise subprocess.CalledProcessError(returncode, command, ''.join(stdout_lines))
 

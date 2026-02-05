@@ -92,18 +92,20 @@ def send_transfer_start() -> None:
         logger.warning(f"Failed to send start notification: {e}")
 
 
-def send_transfer_complete(stats: dict, success: bool) -> None:
+def send_transfer_complete(stats: dict, success: bool, partial: bool = False) -> None:
     """
     Send a Discord notification when a transfer completes.
 
     Colors:
         - Green (#00FF00): Successful transfer with files transferred
         - Gray (#808080): Successful transfer with 0 files (no changes)
+        - Yellow (#FFFF00): Partial transfer (exit code 23 — some files skipped)
         - Crimson (#DC143C): Failed transfer
 
     Args:
         stats: dict with 'files_transferred' and 'total_size_bytes' keys
         success: True if rsync completed successfully, False otherwise
+        partial: True if rsync exited with code 23 (partial transfer)
     """
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not webhook_url:
@@ -114,8 +116,10 @@ def send_transfer_complete(stats: dict, success: bool) -> None:
         from discord_webhook import DiscordWebhook, DiscordEmbed
 
         # Determine color and title based on outcome
-        # Check empty transfer FIRST (before success check)
-        if success and stats.get('files_transferred', 0) == 0:
+        if partial:
+            color = COLORS['warning']
+            title = "Syncerr: Partial Transfer"
+        elif success and stats.get('files_transferred', 0) == 0:
             color = COLORS['empty']
             title = "Syncerr: No Changes"
         elif success:
