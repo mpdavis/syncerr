@@ -17,7 +17,7 @@ from flask import Flask, request, jsonify, Blueprint
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 
 from config import RSYNC_COMMAND, HOST, PORT, LOG_FILE, LOG_LEVEL
-from notifications import parse_rsync_stats, send_transfer_start, send_transfer_complete
+from notifications import send_transfer_start, send_transfer_complete, parse_rsync_stats
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -126,10 +126,10 @@ def execute_rsync(task):
     command = RSYNC_COMMAND + ['--info=progress2', '--stats']
 
     logger.info(f"Starting rsync task {task.task_id}")
-    logger.info(f"Command: {' '.join(command)}")
 
-    # Send transfer start notification
-    send_transfer_start(task.task_id)
+    # Send Discord notification for transfer start
+    send_transfer_start()
+    logger.info(f"Command: {' '.join(command)}")
 
     stdout_lines = []
     stderr_lines = []
@@ -161,9 +161,9 @@ def execute_rsync(task):
         if returncode == 0:
             task.status = 'completed'
             task.progress['percentage'] = 100
-            output = ''.join(stdout_lines)
+            rsync_output = ''.join(stdout_lines)
             task.result = {
-                'stdout': output,
+                'stdout': rsync_output,
                 'stderr': '',
                 'returncode': returncode
             }
@@ -178,24 +178,28 @@ def execute_rsync(task):
             except (ValueError, AttributeError):
                 pass  # Skip if bytes can't be parsed
 
-            # Parse stats and send completion notification
-            stats = parse_rsync_stats(output)
-            send_transfer_complete(task.task_id, success=True, stats=stats)
+            # Parse rsync stats and send Discord notification
+            stats = parse_rsync_stats(rsync_output)
+            send_transfer_complete(stats, success=True)
         else:
             raise subprocess.CalledProcessError(returncode, command, ''.join(stdout_lines))
 
     except subprocess.CalledProcessError as e:
         task.status = 'failed'
+        rsync_output = e.stdout if hasattr(e, 'stdout') else ''.join(stdout_lines)
         task.error = {
             'message': str(e),
-            'stdout': e.stdout if hasattr(e, 'stdout') else ''.join(stdout_lines),
+            'stdout': rsync_output,
             'stderr': e.stderr if hasattr(e, 'stderr') else '',
             'returncode': e.returncode
         }
         logger.error(f"Task {task.task_id} failed: {e}")
         SYNCS_TOTAL.labels(status='failed').inc()
         SYNC_DURATION.observe(time.time() - start_time)
-        send_transfer_complete(task.task_id, success=False, error_message=str(e))
+
+        # Send Discord notification for failed transfer
+        stats = parse_rsync_stats(rsync_output)
+        send_transfer_complete(stats, success=False)
 
     except Exception as e:
         task.status = 'failed'
@@ -203,7 +207,9 @@ def execute_rsync(task):
         logger.error(f"Task {task.task_id} encountered an error: {e}")
         SYNCS_TOTAL.labels(status='failed').inc()
         SYNC_DURATION.observe(time.time() - start_time)
-        send_transfer_complete(task.task_id, success=False, error_message=str(e))
+
+        # Send Discord notification for failed transfer
+        send_transfer_complete({}, success=False)
 
     finally:
         with task_lock:

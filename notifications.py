@@ -1,152 +1,157 @@
-"""Discord notification module for Syncerr transfer events."""
-import logging
+"""
+Syncerr - Discord notification module
+
+Sends color-coded Discord notifications for rsync transfer events.
+"""
+
 import os
 import re
-from typing import Optional
+import logging
 
 logger = logging.getLogger(__name__)
 
-
-def _get_webhook_url() -> Optional[str]:
-    """Get Discord webhook URL from environment."""
-    return os.environ.get("DISCORD_WEBHOOK_URL")
-
-
-def _format_bytes(size_bytes: int) -> str:
-    """Format bytes as human-readable string."""
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f} {unit}"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f} PB"
+# Color palette for notification types (hex strings without # prefix)
+COLORS = {
+    'start': '3498db',      # Blue (#3498DB) - transfer started
+    'success': '00ff00',    # Green (#00FF00) - transfer complete
+    'error': 'dc143c',      # Crimson (#DC143C) - transfer failed
+    'warning': 'ffff00',    # Yellow (#FFFF00) - partial failure (reserved)
+    'empty': '808080',      # Gray (#808080) - 0 files transferred
+}
 
 
 def parse_rsync_stats(output: str) -> dict:
-    """Parse rsync --stats output for notification data.
+    """
+    Parse rsync --stats output to extract transfer metrics.
 
     Args:
-        output: Raw rsync stdout/stderr containing --stats output
+        output: Full rsync stdout/stderr output
 
     Returns:
-        Dict with keys: file_count, files_transferred, total_size_bytes
+        dict with 'files_transferred' and 'total_size_bytes' keys
     """
-    stats = {}
+    stats = {
+        'files_transferred': 0,
+        'total_size_bytes': 0,
+    }
 
-    # Match: Number of files: 123 (or with breakdown like "123 (reg: 100, dir: 23)")
-    files_match = re.search(r"Number of files: ([\d,]+)", output)
+    # Match "Number of regular files transferred: X"
+    files_match = re.search(r'Number of regular files transferred:\s*([\d,]+)', output)
     if files_match:
-        stats["file_count"] = int(files_match.group(1).replace(",", ""))
+        stats['files_transferred'] = int(files_match.group(1).replace(',', ''))
 
-    # Match: Number of regular files transferred: 45
-    transferred_match = re.search(
-        r"Number of (?:regular )?files transferred: ([\d,]+)", output
-    )
-    if transferred_match:
-        stats["files_transferred"] = int(transferred_match.group(1).replace(",", ""))
-
-    # Match: Total transferred file size: 1,234,567 bytes
-    size_match = re.search(r"Total transferred file size: ([\d,]+)", output)
+    # Match "Total transferred file size: X bytes" or "X,XXX bytes"
+    size_match = re.search(r'Total transferred file size:\s*([\d,]+)', output)
     if size_match:
-        stats["total_size_bytes"] = int(size_match.group(1).replace(",", ""))
+        stats['total_size_bytes'] = int(size_match.group(1).replace(',', ''))
 
     return stats
 
 
-def send_transfer_start(task_id: str) -> None:
-    """Send Discord notification when transfer starts.
+def format_bytes(num_bytes: int) -> str:
+    """Format bytes into human-readable string."""
+    for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+        if abs(num_bytes) < 1024.0:
+            return f"{num_bytes:.1f} {unit}"
+        num_bytes /= 1024.0
+    return f"{num_bytes:.1f} PB"
 
-    Args:
-        task_id: Unique identifier for the transfer task
+
+def send_transfer_start() -> None:
     """
-    webhook_url = _get_webhook_url()
+    Send a Discord notification when a transfer starts.
+
+    Uses blue color (#3498DB) and "Syncerr: Transfer Started" title.
+    """
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not webhook_url:
-        logger.debug("DISCORD_WEBHOOK_URL not set, skipping start notification")
+        logger.debug("DISCORD_WEBHOOK_URL not set, skipping notification")
         return
 
     try:
-        from discord_webhook import DiscordEmbed, DiscordWebhook
+        from discord_webhook import DiscordWebhook, DiscordEmbed
 
         webhook = DiscordWebhook(
             url=webhook_url,
             rate_limit_retry=True,
-            username="Syncerr",
+            username="Syncerr"
         )
+
         embed = DiscordEmbed(
-            title="Transfer Started",
-            description="Syncing files from seedbox",
-            color="ffa500",  # Orange
+            title="Syncerr: Transfer Started",
+            description="Rsync transfer in progress...",
+            color=COLORS['start']
         )
-        embed.add_embed_field(name="Task ID", value=str(task_id), inline=True)
-        embed.set_timestamp()
+
         webhook.add_embed(embed)
         webhook.execute()
-        logger.info(f"Sent transfer start notification for task {task_id}")
+        logger.info("Sent transfer start notification")
+
     except Exception as e:
         # Best-effort notification - don't break rsync on notification failure
         logger.warning(f"Failed to send start notification: {e}")
 
 
-def send_transfer_complete(
-    task_id: str,
-    success: bool,
-    stats: Optional[dict] = None,
-    error_message: Optional[str] = None,
-) -> None:
-    """Send Discord notification when transfer completes.
+def send_transfer_complete(stats: dict, success: bool) -> None:
+    """
+    Send a Discord notification when a transfer completes.
+
+    Colors:
+        - Green (#00FF00): Successful transfer with files transferred
+        - Gray (#808080): Successful transfer with 0 files (no changes)
+        - Crimson (#DC143C): Failed transfer
 
     Args:
-        task_id: Unique identifier for the transfer task
-        success: Whether the transfer completed successfully
-        stats: Optional dict from parse_rsync_stats() with file_count, files_transferred, total_size_bytes
-        error_message: Optional error message if transfer failed
+        stats: dict with 'files_transferred' and 'total_size_bytes' keys
+        success: True if rsync completed successfully, False otherwise
     """
-    webhook_url = _get_webhook_url()
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not webhook_url:
-        logger.debug("DISCORD_WEBHOOK_URL not set, skipping complete notification")
+        logger.debug("DISCORD_WEBHOOK_URL not set, skipping notification")
         return
 
     try:
-        from discord_webhook import DiscordEmbed, DiscordWebhook
+        from discord_webhook import DiscordWebhook, DiscordEmbed
+
+        # Determine color and title based on outcome
+        # Check empty transfer FIRST (before success check)
+        if success and stats.get('files_transferred', 0) == 0:
+            color = COLORS['empty']
+            title = "Syncerr: No Changes"
+        elif success:
+            color = COLORS['success']
+            title = "Syncerr: Transfer Complete"
+        else:
+            color = COLORS['error']
+            title = "Syncerr: Transfer Failed"
 
         webhook = DiscordWebhook(
             url=webhook_url,
             rate_limit_retry=True,
-            username="Syncerr",
+            username="Syncerr"
         )
 
-        if success:
-            embed = DiscordEmbed(
-                title="Transfer Complete",
-                description="Files synced successfully from seedbox",
-                color="00ff00",  # Green
-            )
-            embed.add_embed_field(name="Task ID", value=str(task_id), inline=True)
+        embed = DiscordEmbed(
+            title=title,
+            color=color
+        )
 
-            if stats:
-                files_transferred = stats.get("files_transferred", 0)
-                total_size = stats.get("total_size_bytes", 0)
-                embed.add_embed_field(
-                    name="Files Transferred",
-                    value=str(files_transferred),
-                    inline=True,
-                )
-                embed.add_embed_field(
-                    name="Total Size",
-                    value=_format_bytes(total_size),
-                    inline=True,
-                )
-        else:
-            embed = DiscordEmbed(
-                title="Transfer Failed",
-                description=error_message or "Unknown error",
-                color="ff0000",  # Red
-            )
-            embed.add_embed_field(name="Task ID", value=str(task_id), inline=True)
+        # Add stats fields
+        embed.add_embed_field(
+            name="Files",
+            value=str(stats.get('files_transferred', 0)),
+            inline=True
+        )
+        embed.add_embed_field(
+            name="Size",
+            value=format_bytes(stats.get('total_size_bytes', 0)),
+            inline=True
+        )
 
-        embed.set_timestamp()
         webhook.add_embed(embed)
         webhook.execute()
-        logger.info(f"Sent transfer complete notification for task {task_id} (success={success})")
+        logger.info(f"Sent transfer complete notification: {title}")
+
     except Exception as e:
-        # Best-effort notification - don't break on notification failure
+        # Best-effort notification - don't break rsync on notification failure
         logger.warning(f"Failed to send complete notification: {e}")
