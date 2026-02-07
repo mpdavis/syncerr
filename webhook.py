@@ -6,7 +6,6 @@ A webhook server that triggers rsync commands for the *arr stack.
 Includes request queuing to prevent concurrent rsync executions.
 """
 
-import logging
 import re
 import subprocess
 import threading
@@ -14,11 +13,17 @@ import time
 from datetime import datetime
 from queue import Queue
 
+import structlog
+
 from flask import Flask, request, jsonify, Blueprint
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 
 from config import RSYNC_COMMAND, HOST, PORT, LOG_FILE, LOG_LEVEL
+from logging_config import configure_logging
 from notifications import send_transfer_start, send_transfer_complete, parse_rsync_stats
+
+# Configure structured logging before Flask app initialization
+configure_logging(log_level=LOG_LEVEL)
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -46,16 +51,8 @@ SYNC_IN_PROGRESS = Gauge(
     'Whether a sync is currently in progress (1=yes, 0=no)'
 )
 
-# Set up logging
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler(LOG_FILE),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+# Get structlog logger (configured via logging_config.configure_logging above)
+logger = structlog.get_logger(__name__)
 
 # Task queue for rsync commands
 task_queue = Queue()
@@ -110,12 +107,15 @@ def parse_rsync_progress(line, task):
         task.progress['percentage'] = percentage
         task.progress['rate'] = rate
 
-        logger.debug(f"Task {task.task_id} progress: {percentage}% - {transferred} at {rate}")
+        logger.debug("rsync_progress", task_id=task.task_id, percentage=percentage, transferred=transferred, rate=rate)
 
 
 def execute_rsync(task):
     """Execute the rsync command with real-time progress tracking."""
     global current_task
+
+    # Bind task context for structured logging
+    log = logger.bind(task_id=task.task_id, event_type="transfer")
 
     with task_lock:
         current_task = task
@@ -126,11 +126,11 @@ def execute_rsync(task):
     # Add progress and stats flags to rsync command
     command = RSYNC_COMMAND + ['--info=progress2', '--stats']
 
-    logger.info(f"Starting rsync task {task.task_id}")
+    log.info("transfer_started", status="started")
 
     # Send Discord notification for transfer start
     send_transfer_start()
-    logger.info(f"Command: {' '.join(command)}")
+    log.info("rsync_command", command=' '.join(command))
 
     stdout_lines = []
     stderr_lines = []
@@ -154,7 +154,7 @@ def execute_rsync(task):
 
             # Log non-progress lines
             if line.strip() and not line.strip().startswith((' ', '\r')):
-                logger.info(f"Task {task.task_id}: {line.strip()}")
+                log.debug("rsync_output", line=line.strip())
 
         # Wait for process to complete
         returncode = process.wait()
@@ -168,7 +168,6 @@ def execute_rsync(task):
                 'stderr': '',
                 'returncode': returncode
             }
-            logger.info(f"Task {task.task_id} completed successfully")
             duration = time.time() - start_time
             SYNCS_TOTAL.labels(status='success').inc()
             SYNC_DURATION.observe(duration)
@@ -177,10 +176,17 @@ def execute_rsync(task):
                 bytes_transferred = int(task.progress['transferred'].replace(',', ''))
                 SYNC_BYTES.inc(bytes_transferred)
             except (ValueError, AttributeError):
-                pass  # Skip if bytes can't be parsed
+                bytes_transferred = 0
 
             # Parse rsync stats and send Discord notification
             stats = parse_rsync_stats(rsync_output)
+
+            log.info("transfer_complete",
+                status="success",
+                duration_seconds=round(duration, 2),
+                files_transferred=stats.get('files_transferred', 0),
+                bytes_transferred=stats.get('total_size_bytes', 0))
+
             send_transfer_complete(stats, success=True)
 
         elif returncode == 23:
@@ -210,11 +216,20 @@ def execute_rsync(task):
                 if re.search(r'(vanished|permission denied|error|failed|skipping)', line, re.IGNORECASE)
                 and not re.search(r'(rsync error:|IO error)', line, re.IGNORECASE)
             ]
-            logger.warning(f"Task {task.task_id} partial transfer (exit code 23)")
-            for line in error_lines:
-                logger.warning(f"Task {task.task_id} rsync: {line}")
 
             stats = parse_rsync_stats(rsync_output)
+
+            log.warning("transfer_complete",
+                status="partial",
+                duration_seconds=round(duration, 2),
+                files_transferred=stats.get('files_transferred', 0),
+                bytes_transferred=stats.get('total_size_bytes', 0),
+                exit_code=23,
+                error_count=len(error_lines))
+
+            for line in error_lines:
+                log.debug("rsync_partial_error", error_line=line)
+
             send_transfer_complete(stats, success=True, partial=True)
 
         else:
@@ -229,20 +244,34 @@ def execute_rsync(task):
             'stderr': e.stderr if hasattr(e, 'stderr') else '',
             'returncode': e.returncode
         }
-        logger.error(f"Task {task.task_id} failed: {e}")
+        duration = time.time() - start_time
         SYNCS_TOTAL.labels(status='failed').inc()
-        SYNC_DURATION.observe(time.time() - start_time)
+        SYNC_DURATION.observe(duration)
+
+        # Parse rsync stats and log structured error
+        stats = parse_rsync_stats(rsync_output)
+        log.error("transfer_error",
+            status="failed",
+            duration_seconds=round(duration, 2),
+            exit_code=e.returncode,
+            error_type="CalledProcessError",
+            error_message=str(e))
 
         # Send Discord notification for failed transfer
-        stats = parse_rsync_stats(rsync_output)
         send_transfer_complete(stats, success=False)
 
     except Exception as e:
         task.status = 'failed'
         task.error = {'message': str(e)}
-        logger.error(f"Task {task.task_id} encountered an error: {e}")
+        duration = time.time() - start_time
         SYNCS_TOTAL.labels(status='failed').inc()
-        SYNC_DURATION.observe(time.time() - start_time)
+        SYNC_DURATION.observe(duration)
+
+        log.exception("transfer_error",
+            status="failed",
+            duration_seconds=round(duration, 2),
+            error_type=type(e).__name__,
+            error_message=str(e))
 
         # Send Discord notification for failed transfer
         send_transfer_complete({}, success=False)
@@ -255,7 +284,7 @@ def execute_rsync(task):
 
 def worker():
     """Background worker that processes rsync tasks from the queue."""
-    logger.info("Worker thread started")
+    logger.info("worker_started")
 
     while True:
         task = task_queue.get()
@@ -266,7 +295,7 @@ def worker():
         execute_rsync(task)
         task_queue.task_done()
 
-    logger.info("Worker thread stopped")
+    logger.info("worker_stopped")
 
 
 # Start the worker thread
@@ -292,7 +321,7 @@ def webhook():
     task_queue.put(task)
 
     queue_size = task_queue.qsize()
-    logger.info(f"Webhook triggered - Task {task_id} queued (queue size: {queue_size})")
+    logger.info("webhook_triggered", task_id=task_id, queue_size=queue_size)
 
     return jsonify({
         'success': True,
@@ -332,12 +361,12 @@ app.register_blueprint(api)
 
 
 if __name__ == '__main__':
-    logger.info(f"Starting syncerr service on {HOST}:{PORT}")
-    logger.info(f"Rsync command: {' '.join(RSYNC_COMMAND)}")
+    logger.info("service_starting", host=HOST, port=PORT)
+    logger.info("rsync_config", command=' '.join(RSYNC_COMMAND))
 
     try:
         app.run(host=HOST, port=PORT, debug=False)
     except KeyboardInterrupt:
-        logger.info("Shutting down...")
+        logger.info("service_shutdown")
         task_queue.put(None)  # Signal worker to stop
         worker_thread.join(timeout=5)

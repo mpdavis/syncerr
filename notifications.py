@@ -6,9 +6,10 @@ Sends color-coded Discord notifications for rsync transfer events.
 
 import os
 import re
-import logging
 
-logger = logging.getLogger(__name__)
+import structlog
+
+logger = structlog.get_logger(__name__)
 
 # Color palette for notification types (hex strings without # prefix)
 COLORS = {
@@ -65,7 +66,7 @@ def send_transfer_start() -> None:
     """
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not webhook_url:
-        logger.debug("DISCORD_WEBHOOK_URL not set, skipping notification")
+        logger.debug("notification_skipped", reason="DISCORD_WEBHOOK_URL not set")
         return
 
     try:
@@ -85,11 +86,11 @@ def send_transfer_start() -> None:
 
         webhook.add_embed(embed)
         webhook.execute()
-        logger.info("Sent transfer start notification")
+        logger.info("notification_sent", notification_type="transfer_start")
 
     except Exception as e:
         # Best-effort notification - don't break rsync on notification failure
-        logger.warning(f"Failed to send start notification: {e}")
+        logger.warning("notification_failed", notification_type="transfer_start", error=str(e))
 
 
 def send_transfer_complete(stats: dict, success: bool, partial: bool = False) -> None:
@@ -109,7 +110,7 @@ def send_transfer_complete(stats: dict, success: bool, partial: bool = False) ->
     """
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not webhook_url:
-        logger.debug("DISCORD_WEBHOOK_URL not set, skipping notification")
+        logger.debug("notification_skipped", reason="DISCORD_WEBHOOK_URL not set")
         return
 
     try:
@@ -154,8 +155,8 @@ def send_transfer_complete(stats: dict, success: bool, partial: bool = False) ->
 
         webhook.add_embed(embed)
         webhook.execute()
-        logger.info(f"Sent transfer complete notification: {title}")
+        logger.info("notification_sent", notification_type="transfer_complete", title=title)
 
     except Exception as e:
         # Best-effort notification - don't break rsync on notification failure
-        logger.warning(f"Failed to send complete notification: {e}")
+        logger.warning("notification_failed", notification_type="transfer_complete", error=str(e))
